@@ -160,3 +160,7 @@ Pri izvozu JSON-a svaki numerički layout parametar sanitizira se istom funkcijo
 ## Konzervativni profili politike (JS konfiguracija)
 
 `policyProfile` prihvaća `global-strict` (zadano), `eu-eea`, `uk`, `us-privacy`, `no-marketing` i `essential-only`. Regionalne oznake koriste isti strogi opt-in i GPC zaštitu; ne predstavljaju automatsko pravno određivanje jurisdikcije. `no-marketing` i `essential-only` dodatno ograničavaju dopuštene kategorije pri odabiru, obnovi zapisa i aktivaciji resursa. Nepoznata vrijednost vraća strogi opt-in. Promjena svrhe, jurisdikcije ili opsega zahtijeva novu reviziju politike. Ovo je JS konfiguracija, ne zaseban WordPress administracijski obrazac.
+
+### Istek privole u aktivnoj kartici
+
+Zajednička jezgra provjerava rok i kod pristupa kategorijama/uslugama te periodično provjerava aktivnu privolu. Pri isteku ponovno čita cookie (noviji valjani izbor druge kartice ima prednost) ili opoziva lokalno stanje. Već izvršene third-party skripte zahtijevaju odgovarajući provider cleanup. Nije jamstvo blokiranja neoznačenih resursa.

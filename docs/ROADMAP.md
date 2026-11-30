@@ -67,7 +67,7 @@ Projekt razlikuje **implementirano**, **automatizirano provjereno**, **ovisno o 
 - [ ] Obaviti stvarni pravni pregled ciljne web-stranice prema HR/EU i ostalim primjenjivim jurisdikcijama.
 - [ ] Provjeriti je li za oglašivački use-case potreban certificirani CMP/IAB TCF; nema automatske certifikacije samom instalacijom.
 - [ ] Poslati zaseban WordPress.org kandidat na direktorij s potvrđenim `Contributors` računom i proći službeni ljudski review.
-- [x] Dokumentiran je opcionalni, neimplementirani ledger s minimizacijom, rokom pohrane, HMAC integritetom i pravima ispitanika; backend se neće aktivirati bez potvrđene potrebe i pravnog opsega.
+- [x] Implementiran je opcionalni ledger (lokalni HMAC lanac, witness, recovery i Merkle indeks; produkcijski deployment i skalabilnost ostaju otvoreni); prvotno dokumentiran ledger s minimizacijom, rokom pohrane, HMAC integritetom i pravima ispitanika; backend se neće aktivirati bez potvrđene potrebe i pravnog opsega.
 - [x] Dokumentiran postupak arhiviranja politike i odlučivanja o novom opt-inu; stvarne ranije verzije politike i operaterova potvrda još nisu dostupni.
 
 ## Kriteriji za stabilnu verziju 1.0
@@ -113,3 +113,10 @@ Projekt razlikuje **implementirano**, **automatizirano provjereno**, **ovisno o 
 - [x] Lokalni pregled omjera kontrasta i očitanje stvarne širine bannera, vidljivih gumba i horizontalnog preljeva za tri viewporta.
 - [x] Sanitizacija numeričkih parametara već pri izvozu JSON-a; testiranje neispravnih vrijednosti.
 - [ ] Potvrditi potpuni WCAG 2.2 AA, ručni zoom 400 % i screen-reader na stvarnim temama, uređajima i stranicama.
+
+### v0.11.10 — cross-platform consent enforcement
+
+- [x] Provjera isteka privole u memoriji zajedničke jezgre i usklađivanje na refresh.
+- [x] Serijalizirani Shopify Customer Privacy API upisi i zaštita od zastarjelih callbackova.
+- [ ] Stvarni runtime acceptance Joomla, Drupal, Magento, OpenCart, PrestaShop i Shopify; izolirani testovi nisu zamjena za instalacije.
+- [ ] Produkcijski headless scanner sa zasebnom SSRF-safe mrežnom izolacijom, inkrementalni Merkle indeks, potpuna rotacija ledger ključa, preostale lokalizacije i neovisni sigurnosni audit.

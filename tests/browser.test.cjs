@@ -701,6 +701,25 @@ test(`real ${browserName} smoke tests: consent, persistence, resources, keyboard
           assert.equal(await img.getAttribute('src'),null);
         }finally{await context.close();}
       });
+      await t.test('expired in-memory consent denies all optional resources without reload',async()=>{
+        const context=await browser.newContext();
+        try{
+          const page=await context.newPage();
+          await page.goto(origin+'/demo/index.html');
+          await page.locator('.bcc-banner').waitFor({state:'visible'});
+          await page.evaluate(()=>{
+            BrendigoCookieConsent.setConsent({analytics:true,marketing:true});
+            const now=Date.now();
+            Date.now=()=>now+366*86400000;
+          });
+          assert.equal(await page.evaluate(()=>BrendigoCookieConsent.hasConsent('analytics')),false);
+          assert.equal(await page.evaluate(()=>BrendigoCookieConsent.hasConsent('necessary')),true);
+          assert.equal(await page.evaluate(()=>BrendigoCookieConsent.getConsentReceipt()),null);
+          await page.evaluate(()=>BrendigoCookieConsent.refresh());
+          assert.equal(await page.evaluate(()=>BrendigoCookieConsent.getConsent()),null);
+          await page.locator('.bcc-banner').waitFor({state:'visible'});
+        }finally{await context.close();}
+      });
       await t.test('resource scan exposes neither query tokens nor cookie values',async()=>{
         const context=await browser.newContext();
         try{
