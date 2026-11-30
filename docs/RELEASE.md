@@ -2,7 +2,7 @@
 
 ## Verzije i paketi
 
-Pripremljena testna verzija: **0.11.9**. Izdanje koristi GitHub tag `v0.11.9` nakon uspješnih provjera i sadrži jedanaest ZIP paketa.
+Pripremljena testna verzija: **0.11.10**. Izdanje koristi GitHub tag `v0.11.10` nakon uspješnih provjera i sadrži jedanaest ZIP paketa.
 
 | Paket | Namjena |
 |---|---|
@@ -68,3 +68,7 @@ Nakon postavljanja HTML i CDN datoteka na stvarni server pokrenite `npm run veri
 ## Integritet svih distribucijskih paketa
 
 Build generira `release-manifest.json` s točno jedanaest ZIP datoteka, njihovim veličinama i SHA-256 vrijednostima te `SHA256SUMS`. `--verify` uspoređuje izvještaje s paketima i reproducira ZIP u privremenom direktoriju bez prepisivanja originala. Nakon preuzimanja svih paketa iz pouzdanog GitHub izdanja pokrenite `sha256sum -c SHA256SUMS` u istom direktoriju. Hash nije digitalni potpis i ne dokazuje autentičnost ako je kompromitiran i izvor kontrolnih vrijednosti.
+
+## Potpisana distribucija — kandidat v0.11.10
+
+Uz 11 ZIP paketa i dva postojeća manifesta, build generira CycloneDX 1.5 inventar stvarnih datoteka (`release-sbom.cdx.json`) i izvještaj determinističke ZIP provjere (`release-verification.json`). Oni su uključeni u SHA-256 manifest. Inventar ne obuhvaća ovisnosti vanjskih CMS instalacija ili njihove dinamičke servise. Nakon uspješnog CI-ja na istom main commitu, publish workflow kreira i provjerava dva Sigstore potpisana in-toto attestation bundlea: `release-manifest.sigstore.json` i `build-provenance.sigstore.json`. To je keyless potpis attestacije nad digestom, ne odvojeni offline potpis vlasničkim ključem. Primjer verifikacije: `gh attestation verify release-manifest.json --repo bren-wp/CookieConsent --bundle release-manifest.sigstore.json`. Zasebno provjeriti SHA-256 svih priloga i očekivani repo/workflow identitet. Formalna produkcijska spremnost ne slijedi iz pakiranja. Dok workflow stvarno ne uspije, potpisani prilozi nisu objavljeni.

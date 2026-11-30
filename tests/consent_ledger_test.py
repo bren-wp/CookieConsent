@@ -92,6 +92,8 @@ class LedgerTest(unittest.TestCase):
                 db.execute("UPDATE events SET expires_at=?, payload=?, tag=? WHERE event_id=?",
                            (record["expires_at"], encoded.decode("ascii"),
                             self.ledger._mac(b"event", encoded), event_id))
+            # The fixture deliberately edits authenticated expiry timestamps.
+            self.ledger._seal_state(db)
             last = db.execute("SELECT event_id, tag FROM events ORDER BY rowid DESC LIMIT 1").fetchone()
             db.execute("UPDATE events SET tag='invalid' WHERE event_id=?", (last[0],))
         with self.assertRaises(ValueError):
@@ -103,6 +105,32 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(self.ledger.purge_expired(), 260)
         self.assertEqual(len(self.ledger.history(self.token)), 1)
         self.assertEqual(self.ledger.purge_expired(), 0)
+
+    def test_chain_rejects_missing_event_for_all_operations(self):
+        self.record()
+        self.record()
+        with sqlite3.connect(self.path) as db:
+            db.execute("DELETE FROM events WHERE rowid=(SELECT min(rowid) FROM events)")
+        for operation in (self.record, lambda: self.ledger.history(self.token),
+                          self.ledger.purge_expired, lambda: self.ledger.erase_subject(self.token),
+                          lambda: module.ConsentLedger(self.path, **self.options)):
+            with self.subTest(operation=operation):
+                with self.assertRaises(ValueError):
+                    operation()
+
+    def test_legacy_migration_and_missing_state_fail_closed(self):
+        event = self.record()
+        with sqlite3.connect(self.path) as db:
+            db.execute("DROP TABLE integrity_state")
+            db.execute("UPDATE metadata SET binding=?", (self.ledger._binding(legacy=True),))
+        migrated = module.ConsentLedger(self.path, **self.options)
+        self.assertEqual(migrated.history(self.token)[0]["event_id"], event)
+        with sqlite3.connect(self.path) as db:
+            db.execute("DELETE FROM integrity_state")
+        with self.assertRaises(ValueError):
+            module.ConsentLedger(self.path, **self.options)
+        with self.assertRaises(ValueError):
+            migrated.history(self.token)
 
     def test_erasure_rejects_tampered_subject_row(self):
         self.record()

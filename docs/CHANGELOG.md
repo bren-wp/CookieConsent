@@ -1,6 +1,12 @@
 # Povijest promjena — CookieConsent by Brendigo
 
-## 0.11.9 — Unreleased
+## 0.11.10 — Unreleased
+
+- Persistent authenticated local ledger chain with transactional migration and deletion detection.
+- Deterministic CycloneDX file inventory and package verification report.
+- Keyless signed manifest and distribution build provenance workflow.
+
+## 0.11.9
 
 - Strict JSON ingestion and GPC type validation, including non-finite numbers.
 - Transactional bounded-batch ledger retention with regression tests.
