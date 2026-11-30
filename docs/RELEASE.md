@@ -2,7 +2,7 @@
 
 ## Verzije i paketi
 
-Pripremljena testna verzija: **0.11.8**. Izdanje koristi GitHub tag `v0.11.8` nakon uspješnih provjera i sadrži jedanaest ZIP paketa.
+Pripremljena testna verzija: **0.11.9**. Izdanje koristi GitHub tag `v0.11.9` nakon uspješnih provjera i sadrži jedanaest ZIP paketa.
 
 | Paket | Namjena |
 |---|---|

@@ -54,6 +54,18 @@ class ApiTest(unittest.TestCase):
         self.assertEqual(self.call({**self.data, "categories": choice}, HTTP_SEC_GPC="1")[0], "400 Bad Request")
         self.assertEqual(self.ledger.history(bytes.fromhex(self.token)), [])
 
+    def test_strict_json_and_gpc_type_even_with_header(self):
+        for invalid in (None, 1, "true", float("nan"), float("inf"), -float("inf")):
+            with self.subTest(invalid=invalid):
+                self.assertEqual(self.call({**self.data, "gpc": invalid},
+                                           HTTP_SEC_GPC="1")[0], "400 Bad Request")
+        raw = json.dumps(self.data).replace('"gpc": false', '"gpc": false, "gpc": true').encode()
+        self.assertEqual(self.call(**{"wsgi.input": io.BytesIO(raw),
+                                     "CONTENT_LENGTH": str(len(raw))})[0], "400 Bad Request")
+        self.assertEqual(self.ledger.history(bytes.fromhex(self.token)), [])
+        self.assertEqual(self.call(HTTP_SEC_GPC="1")[0], "200 OK")
+        self.assertTrue(self.ledger.history(bytes.fromhex(self.token))[0]["decision"]["gpc"])
+
     def test_api_key_rotation_overlap_and_retirement(self):
         previous = secrets.token_hex(32)
         self.app = make_app(self.ledger, api_key=self.key, previous_api_key=previous)

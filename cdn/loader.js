@@ -1,7 +1,7 @@
 /*!
- * CookieConsent by Brendigo — CDN bootstrap v0.11.8
+ * CookieConsent by Brendigo — CDN bootstrap v0.11.9
  * Load from the verified release, preferably on your own origin.
- * CDN: https://api.brendigo.com/cookieconsent/v0.11.8/loader.js
+ * CDN: https://api.brendigo.com/cookieconsent/v0.11.9/loader.js
  * No analytics, beacon, fingerprinting, or consent transmission.
  */
 (function (doc, win) {
@@ -14,7 +14,7 @@
   var cssPin = '__BCC_CSS_SRI__';
   var jsPin = '__BCC_JS_SRI__';
   var valid = /^sha384-[A-Za-z0-9+/]{64}$/;
-  var version = 'v0.11.8';
+  var version = 'v0.11.9';
   var cdn = 'https://api.brendigo.com/cookieconsent/' + version + '/';
   var here = new URL(win.location.href);
   var src = new URL(source.src, here);
