@@ -4,6 +4,7 @@ import sqlite3
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 spec = importlib.util.spec_from_file_location("ledger", Path(__file__).resolve().parent.parent / "tools/consent_ledger.py")
@@ -131,6 +132,65 @@ class LedgerTest(unittest.TestCase):
             module.ConsentLedger(self.path, **self.options)
         with self.assertRaises(ValueError):
             migrated.history(self.token)
+
+    def anchored(self):
+        self.anchor = module.PersistentAnchor(self.path.with_suffix(".witness"),
+                                              key=secrets.token_bytes(32),
+                                              scope=self.options["scope"], key_id=self.options["key_id"])
+        self.ledger = module.ConsentLedger(self.path, **self.options, anchor=self.anchor,
+                                           enroll_anchor=True)
+
+    def test_witness_blocks_snapshot_rollback_and_config_downgrade(self):
+        self.record()
+        self.anchored()
+        backup = self.path.with_suffix(".old")
+        shutil.copyfile(self.path, backup)
+        request = secrets.token_hex(16)
+        event = self.record(request_id=request)
+        self.assertEqual(self.record(request_id=request), event)
+        with sqlite3.connect(self.anchor.path) as db:
+            self.assertEqual(db.execute("SELECT generation FROM witness").fetchone()[0], 1)
+        with self.assertRaises(ValueError):
+            module.ConsentLedger(self.path, **self.options)
+        self.assertEqual(self.ledger.erase_subject(self.token), 2)
+        with sqlite3.connect(self.anchor.path) as db:
+            self.assertEqual(db.execute("SELECT generation FROM witness").fetchone()[0], 2)
+        shutil.copyfile(backup, self.path)
+        with self.assertRaises(ValueError):
+            self.ledger.history(self.token)
+        with self.assertRaises(ValueError):
+            module.ConsentLedger(self.path, **self.options, anchor=self.anchor)
+
+    def test_witness_interrupted_commit_and_missing_file_fail_closed(self):
+        self.anchored()
+        original = self.ledger._advance_anchor
+        def interrupted(db, previous):
+            original(db, previous)
+            raise RuntimeError("Simulated interruption before ledger commit")
+        with patch.object(self.ledger, "_advance_anchor", side_effect=interrupted):
+            with self.assertRaises(RuntimeError):
+                self.record()
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM events").fetchone()[0], 0)
+        with self.assertRaises(ValueError):
+            self.record()
+        self.anchor.path.unlink()
+        with self.assertRaises(sqlite3.Error):
+            self.record()
+        self.assertFalse(self.anchor.path.exists())
+
+    def test_witness_authentication_and_stale_cas(self):
+        self.anchored()
+        with sqlite3.connect(self.path) as db:
+            marker = db.execute("SELECT marker FROM anchor_marker").fetchone()[0]
+        self.assertEqual(self.anchor.verify(marker), 0)
+        self.record()
+        with self.assertRaises(ValueError):
+            self.anchor.advance(marker, "a" * 64)
+        with sqlite3.connect(self.anchor.path) as db:
+            db.execute("UPDATE witness SET generation=0")
+        with self.assertRaises(ValueError):
+            self.ledger.history(self.token)
 
     def test_erasure_rejects_tampered_subject_row(self):
         self.record()
