@@ -17,7 +17,7 @@ jobs:
           npm run check
           npm test
           npm run build:cdn
-          test -s dist/cdn/v0.11.9/manifest.json
+          test -s dist/cdn/v0.11.10/manifest.json
           php -l wordpress/brendigo-cookieconsent/brendigo-cookieconsent.php
           cmp packages/core/brendigo-cookieconsent.js wordpress/brendigo-cookieconsent/assets/brendigo-cookieconsent.js
           cmp packages/core/brendigo-cookieconsent.css wordpress/brendigo-cookieconsent/assets/brendigo-cookieconsent.css
@@ -45,5 +45,7 @@ jobs:
             dist/cookieconsent-brendigo-website.zip
             dist/release-manifest.json
             dist/SHA256SUMS
+            dist/release-sbom.cdx.json
+            dist/release-verification.json
           if-no-files-found: error
           retention-days: 14

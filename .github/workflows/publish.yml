@@ -18,6 +18,8 @@ jobs:
       github.event.workflow_run.head_repository.full_name == github.repository
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -32,6 +34,7 @@ jobs:
           npm test
           python3 tests/consent_ledger_test.py
           python3 tests/consent_ledger_api_test.py
+          python3 tests/consent_witness_test.py
           php -l wordpress/brendigo-cookieconsent/brendigo-cookieconsent.php
           cmp packages/core/brendigo-cookieconsent.js wordpress/brendigo-cookieconsent/assets/brendigo-cookieconsent.js
           cmp packages/core/brendigo-cookieconsent.css wordpress/brendigo-cookieconsent/assets/brendigo-cookieconsent.css
@@ -40,6 +43,38 @@ jobs:
           npm run build:wporg
           python3 tools/package.py
           python3 tools/package.py --verify
+      - name: Bind provenance to the exact main commit
+        env:
+          VERIFIED_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          test "$GITHUB_SHA" = "$VERIFIED_SHA"
+          test "$(git rev-parse HEAD)" = "$VERIFIED_SHA"
+      - name: Sign release manifest with GitHub build identity
+        id: manifest_attestation
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: dist/release-manifest.json
+      - name: Attest distribution provenance
+        id: release_attestation
+        uses: actions/attest-build-provenance@977bb373ede98d70efdf65b84cb5f73e068dcc2a # v3
+        with:
+          subject-path: |
+            dist/*.zip
+            dist/SHA256SUMS
+            dist/release-sbom.cdx.json
+            dist/release-verification.json
+      - name: Verify and preserve signed attestation bundles
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST_BUNDLE: ${{ steps.manifest_attestation.outputs.bundle-path }}
+          RELEASE_BUNDLE: ${{ steps.release_attestation.outputs.bundle-path }}
+        run: |
+          cp "$MANIFEST_BUNDLE" dist/release-manifest.sigstore.json
+          cp "$RELEASE_BUNDLE" dist/build-provenance.sigstore.json
+          gh attestation verify dist/release-manifest.json --repo "$GITHUB_REPOSITORY" --bundle dist/release-manifest.sigstore.json
+          for file in dist/*.zip dist/SHA256SUMS dist/release-sbom.cdx.json dist/release-verification.json; do
+            gh attestation verify "$file" --repo "$GITHUB_REPOSITORY" --bundle dist/build-provenance.sigstore.json
+          done
       - name: Determine version and release tag
         id: version
         run: |
@@ -73,6 +108,10 @@ jobs:
             dist/brendigocookieconsent-prestashop.zip \
             dist/release-manifest.json \
             dist/SHA256SUMS \
+            dist/release-sbom.cdx.json \
+            dist/release-verification.json \
+            dist/release-manifest.sigstore.json \
+            dist/build-provenance.sigstore.json \
             --repo "$GITHUB_REPOSITORY" \
             --target "$VERIFIED_SHA" \
             --title "CookieConsent by Brendigo $RELEASE_TAG" \

@@ -1,4 +1,4 @@
-# Kompatibilnost — CookieConsent by Brendigo v0.11.9
+# Kompatibilnost — CookieConsent by Brendigo v0.11.10
 
 ## Što se automatizirano provjerava
 

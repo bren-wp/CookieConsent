@@ -150,3 +150,34 @@ test('Shopify CSP-safe bootstrap syncs restored consent and explicit withdrawal'
  assert.equal(calls[1],null);
 });
 
+
+test('Shopify serializes writes and never retries a stale grant after withdrawal',()=>{
+ const vm=require('node:vm'),bridge=read('shopify/extensions/brendigo-cookieconsent/assets/shopify-privacy-bridge.js');
+ const updates=[],acks=[],listeners={};
+ const root={navigator:{globalPrivacyControl:false},console:{warn(){}},
+  addEventListener(type,handler){listeners[type]=handler},
+  Shopify:{loadFeatures(features,callback){callback()},
+    customerPrivacy:{setTrackingConsent(values,callback){updates.push({...values});acks.push(callback)}}}};
+ vm.runInNewContext(bridge,{window:root});
+ const api=root.BrendigoShopifyPrivacyBridge;
+ api.apply({analytics:true,marketing:true});
+ api.apply(null);
+ assert.equal(updates.length,1);
+ acks.shift()(new Error('lost grant acknowledgement'));
+ assert.equal(updates.length,2);
+ assert.equal(updates[1].marketing,false);
+ assert.equal(updates[1].analytics,false);
+ acks.shift()(new Error('temporary withdrawal failure'));
+ assert.equal(updates.length,2);
+ listeners.online();
+ assert.equal(updates.length,3);
+ assert.equal(updates[2].marketing,false);
+ acks.shift()(null);
+ api.apply({marketing:true});
+ acks.shift()(null);
+ root.navigator.globalPrivacyControl=true;
+ listeners.focus();
+ assert.equal(updates.at(-1).marketing,false);
+ acks.shift()(null);
+ assert.equal(updates.length,5);
+});

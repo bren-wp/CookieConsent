@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sys
 import tempfile
 import zipfile
@@ -56,6 +55,11 @@ def planned_archives() -> dict[str, dict[str, bytes]]:
         for name in ("brendigo-cookieconsent.js", "brendigo-cookieconsent.css")
     }
     standalone["standalone/video-embeds.js"] = (ROOT / "packages/integrations/video-embeds.js").read_bytes()
+    # Optional Python services are source-only, never auto-started by the CMP.
+    for name in ("consent_ledger.py", "consent_ledger_api.py"):
+        standalone[f"standalone/server/{name}"] = (ROOT / "tools" / name).read_bytes()
+    standalone["standalone/server/CONSENT-LEDGER-DESIGN.hr.md"] = (
+        ROOT / "docs/CONSENT-LEDGER-DESIGN.hr.md").read_bytes()
     for name, source in {
         "README.md": ROOT / "README.md",
         "INSTALL.hr.md": ROOT / "docs/INSTALL.hr.md",
@@ -132,17 +136,20 @@ def planned_archives() -> dict[str, dict[str, bytes]]:
 def verify(destination: Path, members: dict[str, bytes]) -> None:
     with zipfile.ZipFile(destination, "r") as archive:
         actual = {n: archive.read(n) for n in archive.namelist()}
-        assert archive.testzip() is None, f"CRC failure: {destination}"
-        assert archive.namelist() == sorted(members), "Unsorted ZIP entries"
-        assert actual == members, f"ZIP content mismatch: {destination}"
+        if archive.testzip() is not None:
+            raise RuntimeError(f"CRC failure: {destination}")
+        if archive.namelist() != sorted(members) or actual != members:
+            raise RuntimeError(f"ZIP content or order mismatch: {destination}")
         for info in archive.infolist():
-            assert info.date_time == FIXED_TIME, "Nondeterministic timestamp"
+            if info.date_time != FIXED_TIME:
+                raise RuntimeError(f"Nondeterministic timestamp: {destination}")
     before = hashlib.sha256(destination.read_bytes()).hexdigest()
     with tempfile.TemporaryDirectory() as temp:
         rebuilt = Path(temp) / destination.name
         normalized_zip(rebuilt, members)
         after = hashlib.sha256(rebuilt.read_bytes()).hexdigest()
-    assert before == after, f"Nondeterministic rebuild: {destination}"
+    if before != after:
+        raise RuntimeError(f"Nondeterministic rebuild: {destination}")
     print(destination.name, "SHA-256:", after)
 
 
@@ -169,10 +176,41 @@ def main() -> None:
         digest = hashlib.sha256(data).hexdigest()
         manifest["files"][filename] = {"sha256": digest, "size": len(data)}
         checksums.append(f"{digest}  {filename}")
+    # A file inventory of the actual shipped ZIP contents, not a claim about
+    # installed CMS dependencies or third-party services at runtime.
+    components = []
+    for filename, members in sorted(members_by_archive.items()):
+        components.append({
+            "type": "file", "name": filename, "bom-ref": filename,
+            "hashes": [{"alg": "SHA-256", "content": manifest["files"][filename]["sha256"]}],
+            "components": [
+                {"type": "file", "name": entry, "bom-ref": filename + "!/" + entry,
+                 "hashes": [{"alg": "SHA-256", "content": hashlib.sha256(data).hexdigest()}]}
+                for entry, data in sorted(members.items())
+            ],
+        })
+    sbom = {"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
+            "metadata": {"component": {"type": "application",
+                         "name": "CookieConsent by Brendigo", "version": VERSION}},
+            "components": components}
+    report = {"schema": 1, "version": VERSION,
+              "scope": "ZIP CRC, exact contents, normalized timestamps and reproducible rebuild",
+              "packages": {name: {**manifest["files"][name], "entries": len(members),
+                                  "verified": True}
+                           for name, members in sorted(members_by_archive.items())}}
     reports = {
+        "release-sbom.cdx.json": json.dumps(sbom, indent=2, sort_keys=True) + "\n",
+        "release-verification.json": json.dumps(report, indent=2, sort_keys=True) + "\n",
+    }
+    for name, contents in sorted(reports.items()):
+        data = contents.encode("utf-8")
+        digest = hashlib.sha256(data).hexdigest()
+        manifest["files"][name] = {"sha256": digest, "size": len(data)}
+        checksums.append(f"{digest}  {name}")
+    reports.update({
         "release-manifest.json": json.dumps(manifest, indent=2, sort_keys=True) + "\n",
         "SHA256SUMS": "\n".join(checksums) + "\n",
-    }
+    })
     for name, contents in reports.items():
         target = DIST / name
         if verify_only:

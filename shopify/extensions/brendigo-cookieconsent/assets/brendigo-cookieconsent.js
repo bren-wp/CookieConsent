@@ -1,5 +1,5 @@
 /*!
- * CookieConsent by Brendigo — v0.11.9
+ * CookieConsent by Brendigo — v0.11.10
  * Copyright (c) 2026 Brendigo · MIT License
  * Zero-dependency, self-hosted consent manager.
  */
@@ -14,7 +14,7 @@
 })(typeof window !== 'undefined' ? window : globalThis, function (root) {
   'use strict';
 
-  var VERSION = '0.11.9';
+  var VERSION = '0.11.10';
   var CATEGORIES = ['necessary', 'preferences', 'analytics', 'marketing'];
   var POSITIONS = ['bottom-center', 'bottom-left', 'bottom-right',
     'bottom-bar', 'top-center', 'top-left', 'top-right', 'top-bar', 'center'];
@@ -181,6 +181,7 @@
   var lastFocused = null;
   var listenersAttached = false;
   var lastDecisionAt = null;
+  var expiryTimer = null;
   var syncChannel = null;
   var syncStorageAttached = false;
   var syncCounter = 0;
@@ -235,7 +236,7 @@
     return output;
   }
   function hasServiceConsent(id) {
-    return typeof id === 'string' && serviceConsent[id] === true &&
+    return consentIsCurrent() && typeof id === 'string' && serviceConsent[id] === true &&
       !(isGpc() && config && config.services.some(function (service) {
         return service.id === id && service.category === 'marketing';
       }));
@@ -569,15 +570,35 @@
       }
     }
   }
+  function consentIsCurrent() {
+    if (!consent || !config || !lastDecisionAt) return false;
+    var now = Date.now(), stamp = Date.parse(lastDecisionAt);
+    var days = Math.max(1, Math.min(365, Number(config.consentDays) || 180));
+    return Number.isFinite(stamp) && stamp <= now + 5 * 60000 && now - stamp <= days * 86400000;
+  }
+  function scheduleExpiryCheck() {
+    if (expiryTimer !== null && typeof root.clearTimeout === 'function') root.clearTimeout(expiryTimer);
+    expiryTimer = null;
+    if (!consent || typeof root.setTimeout !== 'function') return;
+    var days = Math.max(1, Math.min(365, Number(config.consentDays) || 180));
+    var remaining = Date.parse(lastDecisionAt) + days * 86400000 - Date.now();
+    // Bound timeout and periodically recheck wall-clock changes, including
+    // pages that remain open longer than the browser cookie lifetime.
+    expiryTimer = root.setTimeout(function () {
+      expiryTimer = null;
+      if (!consentIsCurrent()) refreshResources();
+      else scheduleExpiryCheck();
+    }, Math.max(1, Math.min(60000, Number.isFinite(remaining) ? remaining + 1 : 1)));
+  }
   function getConsent() {
-    return consent ? effectiveChoice(consent, isGpc()) : null;
+    return consentIsCurrent() ? effectiveChoice(consent, isGpc()) : null;
   }
   /**
    * A user-owned copy of the locally persisted choice, NOT an authenticated
    * proof of compliance. No identifier, IP address, remote logging or beacon.
    */
   function getConsentReceipt() {
-    if (!consent || !config) return null;
+    if (!consentIsCurrent()) return null;
     return {
       schema: 'brendigo-consent-receipt-v1',
       product: 'CookieConsent by Brendigo',
@@ -618,7 +639,7 @@
   }
   function hasConsent(category) {
     return CATEGORIES.indexOf(category) !== -1 && (category === 'necessary' ||
-      (policyAllows(category) && !(category === 'marketing' && isGpc()) && !!(consent && consent[category])));
+      (policyAllows(category) && !(category === 'marketing' && isGpc()) && consentIsCurrent() && !!consent[category]));
   }
   function resourceAllowed(category, serviceId) {
     if (!hasConsent(category)) return false;
@@ -768,12 +789,14 @@
     var after = JSON.stringify([next, nextServices]);
     if (before === after && !signalChanged) {
       lastDecisionAt = snapshot ? snapshot.date : null;
+      scheduleExpiryCheck();
       if (snapshot && snapshot.policySuppressed) persist();
       return;
     }
     consent = next;
     serviceConsent = nextServices;
     lastDecisionAt = snapshot ? snapshot.date : null;
+    scheduleExpiryCheck();
     if (snapshot && snapshot.policySuppressed) persist();
     stopDeniedProviders();
     revokeDeniedMedia();
@@ -851,6 +874,7 @@
     consent = effectiveChoice(choice, lastGpcSignal);
     serviceConsent = normalizeServiceChoices(consent, services);
     lastDecisionAt = new Date().toISOString();
+    scheduleExpiryCheck();
     persist();
     stopDeniedProviders();
     revokeDeniedMedia();
@@ -902,6 +926,7 @@
     consent = null;
     serviceConsent = Object.create(null);
     lastDecisionAt = null;
+    scheduleExpiryCheck();
     writeCookie(config.cookieName + '=; Path=/; Max-Age=0; SameSite=Lax' + (root.location && root.location.protocol === 'https:' ? '; Secure' : ''));
     stopDeniedProviders();
     revokeDeniedMedia();
@@ -918,7 +943,7 @@
   function openPreferences() {
     if (!config || !nodes.root || nodes.overlay) return;
     var t = translations();
-    var draft = effectiveChoice(consent, isGpc());
+    var draft = effectiveChoice(getConsent(), isGpc());
     var draftServices = getServiceConsent();
     var categoryCheckboxes = {};
     lastFocused = root.document.activeElement;
@@ -1274,6 +1299,11 @@
   function refreshResources() {
     if (!config) return;
     return withTransition(function () {
+      if (consent && !consentIsCurrent()) {
+        // Re-read the cookie so a newer valid decision from another tab wins.
+        reconcileTabConsentInternal();
+        return;
+      }
       var currentSignal = isGpc();
       var changed = currentSignal !== lastGpcSignal;
       lastGpcSignal = currentSignal;
@@ -1466,6 +1496,7 @@
     consent = snapshot ? snapshot.categories : null;
     serviceConsent = normalizeServiceChoices(consent, snapshot && snapshot.services, true);
     lastDecisionAt = snapshot ? snapshot.date : null;
+    scheduleExpiryCheck();
     lastGpcSignal = isGpc();
     if (snapshot && snapshot.policySuppressed) persist();
     // Subscribe before mounting the banner: other tabs can make a decision

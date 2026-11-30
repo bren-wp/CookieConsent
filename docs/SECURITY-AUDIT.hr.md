@@ -91,3 +91,9 @@ Ovo je nadopuna internog pregleda iz prethodne verzije, ne vanjski penetracijski
 - Dizajnerski preset ne prima proizvoljan HTML, skripte ili URL-ove; unaprijed definirani brojevi i boje upisuju se samo u poznata polja. Ne postoji povezivanje sa server-side evidencijom privola niti bilo kakva automatska odluka u ime posjetitelja.
 - Samostalni izvoz numeric vrijednosti poziva `sanitizeLayoutNumber` prije serijalizacije; preglednik može pokazati upozorenje o nevaljanim vrijednostima.
 - Pregled kontrasta oslanja se na lokalne WCAG formule i postojeći kontrastni fallback iz motora. Nije neovisna accessibility revizija ni pravna potvrda.
+
+## Cross-platform consent lifetime and Shopify serialization — v0.11.10
+
+- Zajednička jezgra više ne dopušta opcionalne kategorije, usluge ili lokalne receipts nakon isteka privole u memoriji. Timer provjerava rok i promjene sata; refresh ponovno čita cookie i primjenjuje noviji valjani izbor ili opoziv. Opoziv ne može zaustaviti već izvršeni neintegrirani JS ili server-side praćenje. Primijenjeno u svih osam identičnih kopija jezgre (standalone/CDN, WordPress i šest CMS adaptera).
+- Shopify bridge serializira asinkrone upise, deduplicira potvrđeno efektivno stanje, zadržava samo zadnji željeni izbor i ne vraća zastarjeli grant nakon greške. Ponovni pokušaj neuspjelog istog izbora pokreće novi apply/focus/online/load, bez beskonačnog aktivnog retry loopa. GPC se računa pri slanju, ne samo pri prvom izboru. Stvarna Shopify trgovina i dalje zahtijeva acceptance test.
+- Dodani browser regression i Node testovi za istek i konkurentne promjene. Ovo je ciljani interni pregled, ne puni pentest.
