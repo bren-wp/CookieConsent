@@ -55,6 +55,11 @@ def planned_archives() -> dict[str, dict[str, bytes]]:
         for name in ("brendigo-cookieconsent.js", "brendigo-cookieconsent.css")
     }
     standalone["standalone/video-embeds.js"] = (ROOT / "packages/integrations/video-embeds.js").read_bytes()
+    # Optional Python services are source-only, never auto-started by the CMP.
+    for name in ("consent_ledger.py", "consent_ledger_api.py"):
+        standalone[f"standalone/server/{name}"] = (ROOT / "tools" / name).read_bytes()
+    standalone["standalone/server/CONSENT-LEDGER-DESIGN.hr.md"] = (
+        ROOT / "docs/CONSENT-LEDGER-DESIGN.hr.md").read_bytes()
     for name, source in {
         "README.md": ROOT / "README.md",
         "INSTALL.hr.md": ROOT / "docs/INSTALL.hr.md",

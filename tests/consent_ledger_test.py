@@ -161,23 +161,72 @@ class LedgerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             module.ConsentLedger(self.path, **self.options, anchor=self.anchor)
 
-    def test_witness_interrupted_commit_and_missing_file_fail_closed(self):
+    def test_witness_interrupted_commit_reconciles_on_restart(self):
         self.anchored()
-        original = self.ledger._advance_anchor
-        def interrupted(db, previous):
-            original(db, previous)
-            raise RuntimeError("Simulated interruption before ledger commit")
-        with patch.object(self.ledger, "_advance_anchor", side_effect=interrupted):
+        request = secrets.token_hex(16)
+        with patch.object(self.anchor, "reconcile", side_effect=RuntimeError("Witness offline")):
             with self.assertRaises(RuntimeError):
-                self.record()
+                self.record(request_id=request)
         with sqlite3.connect(self.path) as db:
-            self.assertEqual(db.execute("SELECT count(*) FROM events").fetchone()[0], 0)
-        with self.assertRaises(ValueError):
-            self.record()
+            self.assertEqual(db.execute("SELECT count(*) FROM events").fetchone()[0], 1)
+            event = db.execute("SELECT event_id FROM events").fetchone()[0]
+        with sqlite3.connect(self.anchor.path) as db:
+            self.assertEqual(db.execute("SELECT generation FROM witness").fetchone()[0], 0)
+        self.ledger = module.ConsentLedger(self.path, **self.options, anchor=self.anchor)
+        self.assertEqual(self.record(request_id=request), event)
+        self.assertEqual(len(self.ledger.history(self.token)), 1)
+        with sqlite3.connect(self.anchor.path) as db:
+            self.assertEqual(db.execute("SELECT generation FROM witness").fetchone()[0], 1)
         self.anchor.path.unlink()
         with self.assertRaises(sqlite3.Error):
             self.record()
         self.assertFalse(self.anchor.path.exists())
+
+    def test_witness_lost_ack_is_idempotent(self):
+        self.anchored()
+        request = secrets.token_hex(16)
+        reconcile = self.anchor.reconcile
+        def lost_ack(expected, marker):
+            reconcile(expected, marker)
+            raise RuntimeError("Lost acknowledgement")
+        with patch.object(self.anchor, "reconcile", side_effect=lost_ack):
+            with self.assertRaises(RuntimeError):
+                self.record(request_id=request)
+        self.ledger = module.ConsentLedger(self.path, **self.options, anchor=self.anchor)
+        event = self.record(request_id=request)
+        self.assertEqual(self.ledger.history(self.token)[0]["event_id"], event)
+        with sqlite3.connect(self.anchor.path) as db:
+            self.assertEqual(db.execute("SELECT generation FROM witness").fetchone()[0], 1)
+
+    def test_witness_journal_tamper_and_missing_pending_intent(self):
+        self.anchored()
+        with patch.object(self.anchor, "reconcile", side_effect=RuntimeError("Offline")):
+            with self.assertRaises(RuntimeError):
+                self.record()
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE anchor_intent SET tag='invalid'")
+        with self.assertRaises(ValueError):
+            self.ledger.history(self.token)
+        with sqlite3.connect(self.path) as db:
+            db.execute("DELETE FROM anchor_intent")
+        with self.assertRaises(ValueError):
+            self.ledger.history(self.token)
+
+    def test_witness_pending_erasure_is_reconciled_without_resurrection(self):
+        self.anchored()
+        self.record()
+        def offline_on_new(expected, marker):
+            try:
+                return self.anchor.verify(marker)
+            except ValueError:
+                raise RuntimeError("Offline before advancement")
+        with patch.object(self.anchor, "reconcile", side_effect=offline_on_new):
+            with self.assertRaises(RuntimeError):
+                self.ledger.erase_subject(self.token)
+        self.ledger = module.ConsentLedger(self.path, **self.options, anchor=self.anchor)
+        self.assertEqual(self.ledger.history(self.token), [])
+        with sqlite3.connect(self.anchor.path) as db:
+            self.assertEqual(db.execute("SELECT generation FROM witness").fetchone()[0], 2)
 
     def test_witness_authentication_and_stale_cas(self):
         self.anchored()
