@@ -276,6 +276,61 @@ class LedgerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ledger.history(self.token)
 
+    def test_persistent_merkle_index_and_legacy_migration(self):
+        empty = self.ledger.merkle_checkpoint()
+        for _ in range(7):
+            self.record()
+        expected = self.ledger.merkle_checkpoint()
+        self.assertEqual(expected["count"], 7)
+        self.assertNotEqual(expected["root"], empty["root"])
+        reopened = module.ConsentLedger(self.path, **self.options)
+        self.assertEqual(reopened.merkle_checkpoint(), expected)
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM merkle_nodes").fetchone()[0], 12)
+            db.execute("DROP TABLE merkle_nodes")
+        migrated = module.ConsentLedger(self.path, **self.options)
+        self.assertEqual(migrated.merkle_checkpoint(), expected)
+        self.assertEqual(migrated.erase_subject(self.token), 7)
+        self.assertEqual(migrated.merkle_checkpoint(), empty)
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM merkle_nodes").fetchone()[0], 1)
+
+    def test_merkle_node_tampering_blocks_reads_and_writes(self):
+        for _ in range(3):
+            self.record()
+        with sqlite3.connect(self.path) as db:
+            db.execute("UPDATE merkle_nodes SET digest=? WHERE ordinal=1", ("0" * 64,))
+        for operation in (self.record, lambda: self.ledger.history(self.token),
+                          self.ledger.merkle_checkpoint, self.ledger.purge_expired):
+            with self.assertRaises(ValueError):
+                operation()
+        with self.assertRaises(ValueError):
+            module.ConsentLedger(self.path, **self.options)
+
+    def test_merkle_missing_or_extra_nodes_rejected(self):
+        self.record()
+        with sqlite3.connect(self.path) as db:
+            db.execute("INSERT INTO merkle_nodes VALUES (999, 1, 0, ?)", ("0" * 64,))
+        with self.assertRaises(ValueError):
+            self.ledger.merkle_checkpoint()
+        with sqlite3.connect(self.path) as db:
+            db.execute("DELETE FROM merkle_nodes")
+        with self.assertRaises(ValueError):
+            module.ConsentLedger(self.path, **self.options)
+
+    def test_merkle_migration_cannot_bypass_witness(self):
+        self.anchored()
+        self.record()
+        expected = self.ledger.merkle_checkpoint()
+        backup = self.path.with_suffix(".old")
+        shutil.copyfile(self.path, backup)
+        self.record()
+        with sqlite3.connect(backup) as db:
+            db.execute("DROP TABLE merkle_nodes")
+        with self.assertRaises(ValueError):
+            module.ConsentLedger(backup, **self.options, anchor=self.anchor)
+        self.assertNotEqual(self.ledger.merkle_checkpoint(), expected)
+
     def test_erasure_rejects_tampered_subject_row(self):
         self.record()
         with sqlite3.connect(self.path) as db:

@@ -155,6 +155,38 @@ class WitnessTest(unittest.TestCase):
         with self.assertRaises(ssl.SSLCertVerificationError):
             client("127.0.0.1", str(cert)).verify("b" * 64)
 
+    def test_witness_storage_key_migration_preserves_generation(self):
+        first, second, third = "a" * 64, "b" * 64, "c" * 64
+        self.anchor.provision(first)
+        self.anchor.advance(first, second)
+        new_key = secrets.token_bytes(32)
+        with self.assertRaises(ValueError):
+            self.anchor.rotate_storage_key(new_key, expected_generation=0, expected_marker=first)
+        self.assertEqual(self.anchor.verify(second), 1)
+        replacement = self.anchor.rotate_storage_key(new_key, expected_generation=1,
+                                                     expected_marker=second)
+        self.assertEqual(replacement.verify(second), 1)
+        with self.assertRaises(ValueError):
+            self.anchor.verify(second)
+        self.assertEqual(replacement.advance(second, third), 2)
+        restarted = PersistentAnchor(self.anchor.path, key=new_key, **self.identity)
+        self.assertEqual(restarted.verify(third), 2)
+
+    def test_witness_key_migration_rollback_on_failure(self):
+        marker = "a" * 64
+        self.anchor.provision(marker)
+        new_key = secrets.token_bytes(32)
+        original = PersistentAnchor._tag
+        def fail_new(instance, generation, current):
+            if instance.key == new_key:
+                raise RuntimeError("Simulated migration interruption")
+            return original(instance, generation, current)
+        with patch.object(PersistentAnchor, "_tag", fail_new):
+            with self.assertRaises(RuntimeError):
+                self.anchor.rotate_storage_key(new_key, expected_generation=0,
+                                               expected_marker=marker)
+        self.assertEqual(self.anchor.verify(marker), 0)
+
     def test_insecure_endpoints_rejected(self):
         for url in ("http://example.org/v1/witness", "https://user@example.org/v1/witness",
                     "https://example.org/v1/witness?x=1", "https://example.org/other"):

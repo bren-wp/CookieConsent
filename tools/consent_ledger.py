@@ -13,6 +13,7 @@ import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from itertools import zip_longest
 from urllib.parse import urlsplit
 
 CATEGORIES = ("necessary", "preferences", "analytics", "marketing")
@@ -97,6 +98,31 @@ class PersistentAnchor:
             if not self._valid_marker(marker) or not hmac.compare_digest(current, marker):
                 raise ValueError("Ledger rollback or interrupted commit detected")
             return generation
+
+    def rotate_storage_key(self, new_key, *, expected_generation, expected_marker):
+        """Offline operator migration of the witness storage HMAC only.
+
+        Quiesce service traffic, verify a separately trusted checkpoint and
+        retain both keys until the transaction outcome is confirmed. Never
+        restore the witness from an older backup to recover a key.
+        """
+        if (not isinstance(new_key, bytes) or len(new_key) < 32
+                or hmac.compare_digest(self.key, new_key)
+                or type(expected_generation) is not int or expected_generation < 0
+                or not self._valid_marker(expected_marker)):
+            raise ValueError("Invalid key migration parameters")
+        replacement = PersistentAnchor(self.path, key=new_key, scope=self.scope,
+                                       key_id=self.key_id)
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            generation, marker = self._read(db)
+            if generation != expected_generation or not hmac.compare_digest(marker, expected_marker):
+                raise ValueError("Stale witness migration checkpoint")
+            db.execute("UPDATE witness SET tag=? WHERE id=1",
+                       (replacement._tag(generation, marker),))
+            if replacement._read(db) != (generation, marker):
+                raise ValueError("Witness key migration verification failed")
+        return replacement
 
     def advance(self, expected, marker):
         return self._advance(expected, marker, reconcile=False)
@@ -351,6 +377,11 @@ class ConsentLedger:
                 marker TEXT NOT NULL, tag TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS enrollment_intent (
                 id INTEGER PRIMARY KEY CHECK(id=1), marker TEXT NOT NULL, tag TEXT NOT NULL)""")
+            self._merkle_migration = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='merkle_nodes'").fetchone() is None
+            db.execute("""CREATE TABLE IF NOT EXISTS merkle_nodes (
+                ordinal INTEGER PRIMARY KEY, level INTEGER NOT NULL,
+                position INTEGER NOT NULL, digest TEXT NOT NULL)""")
             binding = db.execute("SELECT binding FROM metadata WHERE id=1").fetchone()
             state = db.execute("SELECT count, tip, tag FROM integrity_state WHERE id=1").fetchone()
             legacy = self._binding(legacy=True)
@@ -385,6 +416,7 @@ class ConsentLedger:
                     self._verify_state(db)
             else:
                 raise ValueError("Ledger scope, key or integrity format does not match")
+        self._merkle_migration = False
 
     def _connect(self):
         db = sqlite3.connect(self.path, timeout=5)
@@ -410,6 +442,57 @@ class ConsentLedger:
             count += 1
         return count, tip
 
+    def _merkle_rows(self, db):
+        """Streaming binary Merkle forest, with a domain-separated root.
+
+        Each completed subtree is persisted. Frontier memory is O(log n).
+        The final root commits the leaf count and ordered frontier, including
+        non-power-of-two populations. The existing chain stays authoritative
+        for legacy snapshots and witness markers.
+        """
+        frontier = []
+        count = ordinal = 0
+        for row in db.execute("SELECT rowid, * FROM events ORDER BY rowid"):
+            self._verified(row[1:])
+            digest = self._mac(b"merkle-leaf-v1", canonical(list(row)))
+            level, position = 0, count
+            yield ordinal, level, position, digest
+            ordinal += 1
+            while frontier and frontier[-1][0] == level:
+                _, left = frontier.pop()
+                digest = self._mac(b"merkle-node-v1", canonical([level, left, digest]))
+                level += 1
+                position //= 2
+                yield ordinal, level, position, digest
+                ordinal += 1
+            frontier.append((level, digest))
+            count += 1
+        root = self._mac(b"merkle-root-v1",
+                         canonical([self.scope, self.key_id, count, frontier]))
+        yield ordinal, -1, count, root
+
+    def _seal_merkle(self, db):
+        db.execute("DELETE FROM merkle_nodes")
+        db.executemany("INSERT INTO merkle_nodes VALUES (?,?,?,?)", self._merkle_rows(db))
+
+    def _verify_merkle(self, db):
+        stored = db.execute("SELECT ordinal, level, position, digest FROM merkle_nodes ORDER BY ordinal")
+        for actual, expected in zip_longest(stored, self._merkle_rows(db)):
+            if (actual is None or expected is None or actual[:3] != expected[:3]
+                    or not isinstance(actual[3], str)
+                    or not hmac.compare_digest(actual[3], expected[3])):
+                raise ValueError("Merkle index integrity failure")
+
+    def merkle_checkpoint(self):
+        """Return the verified keyed root, not an independently fresh public proof."""
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self._verify_state(db)
+            count, root = db.execute(
+                "SELECT position, digest FROM merkle_nodes WHERE level=-1").fetchone()
+            return {"schema": 1, "scope": self.scope, "key_id": self.key_id,
+                    "count": count, "root": root}
+
     def _state_tag(self, count, tip):
         return self._mac(b"chain-state-v1",
                          canonical([self.scope, self.key_id, count, tip]))
@@ -430,6 +513,12 @@ class ConsentLedger:
         actual_count, actual_tip = self._chain(db)
         if count != actual_count or not hmac.compare_digest(tip, actual_tip):
             raise ValueError("Ledger event chain integrity failure")
+        if self._merkle_migration and not db.execute("SELECT 1 FROM merkle_nodes LIMIT 1").fetchone():
+            # Only constructor migration of the derived index, after verifying
+            # the original authenticated chain. Witness checks below must also
+            # succeed before the surrounding transaction can commit.
+            self._seal_merkle(db)
+        self._verify_merkle(db)
         if self.anchor is not None and not enrolling:
             row = db.execute("SELECT nonce, marker FROM anchor_marker WHERE id=1").fetchone()
             if (row is None or not isinstance(row[0], str) or not REQUEST.fullmatch(row[0])
@@ -523,6 +612,7 @@ class ConsentLedger:
                       ON CONFLICT(id) DO UPDATE SET count=excluded.count,
                       tip=excluded.tip, tag=excluded.tag""",
                    (count, tip, self._state_tag(count, tip)))
+        self._seal_merkle(db)
 
     def _subject(self, token):
         if not isinstance(token, bytes) or len(token) != 32:
