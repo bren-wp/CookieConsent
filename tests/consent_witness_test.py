@@ -1,4 +1,9 @@
 import io
+import ssl
+import subprocess
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import secrets
 import tempfile
@@ -93,6 +98,62 @@ class WitnessTest(unittest.TestCase):
             self.assertEqual(reopened.history(token)[0]["event_id"], event)
             self.assertEqual(reopened.erase_subject(token), 1)
             self.assertEqual(reopened.history(token), [])
+
+    def test_expiring_credential_overlap(self):
+        old = secrets.token_bytes(32)
+        now = time.time()
+        self.app = make_witness_app(self.anchor, api_key=self.api_key,
+                                    allow_enrollment=True, previous_api_key=old,
+                                    previous_key_expires_at=now + 60)
+        header = "Bearer " + old.hex()
+        self.assertEqual(self.invoke(self.payload(), HTTP_AUTHORIZATION=header)[0], 200)
+        with patch("consent_ledger.time.time", return_value=now + 61):
+            self.assertEqual(self.invoke(self.payload(operation="verify"),
+                                         HTTP_AUTHORIZATION=header)[0], 401)
+            self.assertEqual(self.invoke(self.payload(operation="verify"))[0], 200)
+
+    def test_real_tls_transport_and_certificate_rejection(self):
+        cert, key = self.root / "cert.pem", self.root / "key.pem"
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+                        "-days", "1", "-subj", "/CN=localhost",
+                        "-addext", "subjectAltName=DNS:localhost",
+                        "-keyout", str(key), "-out", str(cert)],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        outer = self
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *args):
+                pass
+            def do_POST(self):
+                raw = self.rfile.read(int(self.headers["Content-Length"]))
+                status, body = outer.invoke(raw, HTTP_AUTHORIZATION=self.headers["Authorization"],
+                                            PATH_INFO=self.path, CONTENT_TYPE=self.headers["Content-Type"])
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        tls.load_cert_chain(cert, key)
+        server.socket = tls.wrap_socket(server.socket, server_side=True)
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(worker.join, 5)
+        self.addCleanup(server.shutdown)
+        port = server.server_port
+        def client(host, cafile=None):
+            return RemoteAnchor(f"https://{host}:{port}/v1/witness",
+                                key=self.api_key, cafile=cafile, **self.identity)
+        remote = client("localhost", str(cert))
+        remote.provision("a" * 64)
+        self.assertEqual(remote.reconcile("a" * 64, "b" * 64), 1)
+        self.assertEqual(remote.verify("b" * 64), 1)
+        with self.assertRaises(ssl.SSLCertVerificationError):
+            client("localhost").verify("b" * 64)
+        with self.assertRaises(ssl.SSLCertVerificationError):
+            client("127.0.0.1", str(cert)).verify("b" * 64)
 
     def test_insecure_endpoints_rejected(self):
         for url in ("http://example.org/v1/witness", "https://user@example.org/v1/witness",

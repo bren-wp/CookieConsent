@@ -140,6 +140,41 @@ class LedgerTest(unittest.TestCase):
         self.ledger = module.ConsentLedger(self.path, **self.options, anchor=self.anchor,
                                            enroll_anchor=True)
 
+    def test_enrollment_lost_ack_recovers_exact_marker(self):
+        event = self.record()
+        anchor = module.PersistentAnchor(self.path.with_suffix(".witness"),
+                                         key=secrets.token_bytes(32),
+                                         scope=self.options["scope"], key_id=self.options["key_id"])
+        provision = anchor.provision
+        def lost_ack(marker):
+            provision(marker)
+            raise OSError("Lost enrollment acknowledgement")
+        with patch.object(anchor, "provision", side_effect=lost_ack):
+            with self.assertRaises(OSError):
+                module.ConsentLedger(self.path, **self.options, anchor=anchor, enroll_anchor=True)
+        with self.assertRaises(ValueError):
+            module.ConsentLedger(self.path, **self.options, anchor=anchor)
+        ledger = module.ConsentLedger(self.path, **self.options, anchor=anchor, enroll_anchor=True)
+        self.assertEqual(ledger.history(self.token)[0]["event_id"], event)
+        with self.assertRaises(ValueError):
+            module.ConsentLedger(self.path, **self.options, anchor=anchor, enroll_anchor=True)
+        anchor.path.unlink()
+        with self.assertRaises(sqlite3.Error):
+            module.ConsentLedger(self.path, **self.options, anchor=anchor)
+        self.assertFalse(anchor.path.exists())
+
+    def test_enrollment_before_provision_and_conflicting_witness(self):
+        anchor = module.PersistentAnchor(self.path.with_suffix(".witness"),
+                                         key=secrets.token_bytes(32),
+                                         scope=self.options["scope"], key_id=self.options["key_id"])
+        with patch.object(anchor, "provision", side_effect=OSError("Offline")):
+            with self.assertRaises(OSError):
+                module.ConsentLedger(self.path, **self.options, anchor=anchor, enroll_anchor=True)
+        anchor.provision("a" * 64)
+        with self.assertRaises(ValueError):
+            module.ConsentLedger(self.path, **self.options, anchor=anchor, enroll_anchor=True)
+        self.assertEqual(anchor.verify("a" * 64), 0)
+
     def test_witness_blocks_snapshot_rollback_and_config_downgrade(self):
         self.record()
         self.anchored()

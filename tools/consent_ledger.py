@@ -8,6 +8,8 @@ import re
 import secrets
 import sqlite3
 import ssl
+import tempfile
+import time
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -57,14 +59,27 @@ class PersistentAnchor:
     def provision(self, marker):
         if not self._valid_marker(marker):
             raise ValueError("Invalid witness marker")
-        # No overwrite, even after interrupted provisioning.
-        fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        # Publish only a fully committed database; hard-link creation is atomic
+        # and cannot replace an existing witness. Requires a private directory
+        # on a filesystem with hard-link and SQLite durability support.
+        fd, staged = tempfile.mkstemp(prefix=".witness-", dir=self.path.parent)
         os.close(fd)
-        with closing(self._connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            db.execute("""CREATE TABLE witness (id INTEGER PRIMARY KEY CHECK(id=1),
-                       generation INTEGER NOT NULL, marker TEXT NOT NULL, tag TEXT NOT NULL)""")
-            db.execute("INSERT INTO witness VALUES (1, 0, ?, ?)", (marker, self._tag(0, marker)))
+        try:
+            with closing(sqlite3.connect(staged)) as db, db:
+                db.execute("PRAGMA synchronous=FULL")
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("""CREATE TABLE witness (id INTEGER PRIMARY KEY CHECK(id=1),
+                           generation INTEGER NOT NULL, marker TEXT NOT NULL, tag TEXT NOT NULL)""")
+                db.execute("INSERT INTO witness VALUES (1, 0, ?, ?)", (marker, self._tag(0, marker)))
+            os.link(staged, self.path)
+            if os.name == "posix":
+                directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    os.fsync(directory)
+                finally:
+                    os.close(directory)
+        finally:
+            os.unlink(staged)
 
     def _read(self, db):
         row = db.execute("SELECT generation, marker, tag FROM witness WHERE id=1").fetchone()
@@ -186,7 +201,8 @@ def _unique_object(pairs):
     return result
 
 
-def make_witness_app(anchor, *, api_key, allow_enrollment=False):
+def make_witness_app(anchor, *, api_key, allow_enrollment=False,
+                     previous_api_key=None, previous_key_expires_at=None):
     """Single-scope private WSGI witness; deploy under a trusted HTTPS ingress."""
     if not isinstance(anchor, PersistentAnchor):
         raise ValueError("Persistent local witness storage required")
@@ -194,6 +210,17 @@ def make_witness_app(anchor, *, api_key, allow_enrollment=False):
             or hmac.compare_digest(api_key, anchor.key) or type(allow_enrollment) is not bool):
         raise ValueError("Separate witness API credential and explicit enrollment policy required")
     expected = ("Bearer " + api_key.hex()).encode("ascii")
+    previous_auth = None
+    if previous_api_key is not None:
+        if (not isinstance(previous_api_key, bytes) or len(previous_api_key) != 32
+                or hmac.compare_digest(previous_api_key, api_key)
+                or hmac.compare_digest(previous_api_key, anchor.key)
+                or type(previous_key_expires_at) not in (int, float)
+                or not time.time() < previous_key_expires_at <= time.time() + 86400):
+            raise ValueError("Invalid previous credential or rotation deadline")
+        previous_auth = ("Bearer " + previous_api_key.hex()).encode("ascii")
+    elif previous_key_expires_at is not None:
+        raise ValueError("Previous credential required")
 
     def app(env, start_response):
         def reply(status, payload):
@@ -215,7 +242,10 @@ def make_witness_app(anchor, *, api_key, allow_enrollment=False):
             supplied = supplied.encode("ascii")
         except (AttributeError, UnicodeError):
             supplied = b""
-        if not hmac.compare_digest(supplied, expected):
+        valid = hmac.compare_digest(supplied, expected)
+        if previous_auth is not None:
+            valid |= hmac.compare_digest(supplied, previous_auth) and time.time() < previous_key_expires_at
+        if not valid:
             return reply("401 Unauthorized", {"error": "unauthorized"})
         if env.get("CONTENT_TYPE") != "application/json":
             return reply("415 Unsupported Media Type", {"error": "content_type"})
@@ -319,12 +349,15 @@ class ConsentLedger:
             db.execute("""CREATE TABLE IF NOT EXISTS anchor_intent (
                 id INTEGER PRIMARY KEY CHECK(id=1), previous TEXT NOT NULL,
                 marker TEXT NOT NULL, tag TEXT NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS enrollment_intent (
+                id INTEGER PRIMARY KEY CHECK(id=1), marker TEXT NOT NULL, tag TEXT NOT NULL)""")
             binding = db.execute("SELECT binding FROM metadata WHERE id=1").fetchone()
             state = db.execute("SELECT count, tip, tag FROM integrity_state WHERE id=1").fetchone()
             legacy = self._binding(legacy=True)
             current = self._binding()
             if enroll_anchor and isinstance(self.anchor, PersistentAnchor) and self.anchor.path.exists():
-                raise ValueError("Witness already exists; enrollment cannot overwrite")
+                if binding is None or hmac.compare_digest(binding[0], self._binding(anchored=False)):
+                    raise ValueError("Witness already exists; enrollment cannot overwrite")
             if binding is None:
                 if self.anchor is not None and not enroll_anchor:
                     raise ValueError("Explicit witness enrollment required")
@@ -333,18 +366,23 @@ class ConsentLedger:
                 db.execute("INSERT INTO metadata VALUES (1, ?)", (current,))
                 self._seal_state(db)
                 if self.anchor is not None:
-                    self.anchor.provision(self._new_marker(db))
+                    self._prepare_enrollment(db)
+                    self._finish_enrollment(db)
             elif enroll_anchor and hmac.compare_digest(binding[0], self._binding(anchored=False)):
                 self._verify_state(db, enrolling=True)
                 db.execute("UPDATE metadata SET binding=? WHERE id=1", (current,))
-                self.anchor.provision(self._new_marker(db))
+                self._prepare_enrollment(db)
+                self._finish_enrollment(db)
             elif hmac.compare_digest(binding[0], legacy) and state is None and self.anchor is None:
                 # The legacy format authenticates individual events only.
                 # Migration verifies every surviving record before sealing it.
                 self._seal_state(db)
                 db.execute("UPDATE metadata SET binding=? WHERE id=1", (current,))
-            elif hmac.compare_digest(binding[0], current) and not enroll_anchor:
-                self._verify_state(db)
+            elif hmac.compare_digest(binding[0], current):
+                if enroll_anchor:
+                    self._finish_enrollment(db)
+                else:
+                    self._verify_state(db)
             else:
                 raise ValueError("Ledger scope, key or integrity format does not match")
 
@@ -376,7 +414,7 @@ class ConsentLedger:
         return self._mac(b"chain-state-v1",
                          canonical([self.scope, self.key_id, count, tip]))
 
-    def _verify_state(self, db, *, enrolling=False):
+    def _verify_state(self, db, *, enrolling=False, pending_enrollment=False):
         binding = db.execute("SELECT binding FROM metadata WHERE id=1").fetchone()
         expected_binding = self._binding(anchored=False) if enrolling else self._binding()
         if not binding or not hmac.compare_digest(binding[0], expected_binding):
@@ -398,7 +436,18 @@ class ConsentLedger:
                     or not PersistentAnchor._valid_marker(row[1])
                     or not hmac.compare_digest(self._marker(db, row[0]), row[1])):
                 raise ValueError("Ledger witness marker integrity failure")
+            enrollment = db.execute("SELECT marker, tag FROM enrollment_intent WHERE id=1").fetchone()
             intent = db.execute("SELECT previous, marker, tag FROM anchor_intent WHERE id=1").fetchone()
+            if enrollment is not None:
+                marker, tag = enrollment
+                if (intent is not None or marker != row[1] or not isinstance(tag, str)
+                        or not hmac.compare_digest(self._enrollment_tag(marker), tag)):
+                    raise ValueError("Enrollment journal integrity failure")
+                if not pending_enrollment:
+                    raise ValueError("Enrollment pending; explicit operator retry required")
+                return marker
+            if pending_enrollment:
+                raise ValueError("No pending enrollment; never recreate a witness")
             if intent is None:
                 self.anchor.verify(row[1])
             else:
@@ -411,7 +460,8 @@ class ConsentLedger:
                 self.anchor.reconcile(previous, marker)
             return row[1]
         if (db.execute("SELECT 1 FROM anchor_marker LIMIT 1").fetchone()
-                or db.execute("SELECT 1 FROM anchor_intent LIMIT 1").fetchone()):
+                or db.execute("SELECT 1 FROM anchor_intent LIMIT 1").fetchone()
+                or db.execute("SELECT 1 FROM enrollment_intent LIMIT 1").fetchone()):
             raise ValueError("Unexpected witness marker")
         return None
 
@@ -426,6 +476,29 @@ class ConsentLedger:
                       ON CONFLICT(id) DO UPDATE SET nonce=excluded.nonce, marker=excluded.marker""",
                    (nonce, marker))
         return marker
+
+    def _enrollment_tag(self, marker):
+        return self._mac(b"witness-enrollment-v1", canonical([self.scope, self.key_id, marker]))
+
+    def _prepare_enrollment(self, db):
+        marker = self._new_marker(db)
+        db.execute("INSERT INTO enrollment_intent VALUES (1, ?, ?)",
+                   (marker, self._enrollment_tag(marker)))
+        # Retain exactly one authenticated initial marker before contacting the witness.
+        db.commit()
+        db.execute("BEGIN IMMEDIATE")
+
+    def _finish_enrollment(self, db):
+        marker = self._verify_state(db, pending_enrollment=True)
+        try:
+            self.anchor.provision(marker)
+        except (FileExistsError, ValueError):
+            # A lost acknowledgment can be retried only for this exact marker.
+            # A different existing witness is never replaced.
+            pass
+        if self.anchor.verify(marker) != 0:
+            raise ValueError("Enrollment witness generation mismatch")
+        db.execute("DELETE FROM enrollment_intent WHERE id=1")
 
     def _intent_tag(self, previous, marker):
         return self._mac(b"witness-intent-v1",
