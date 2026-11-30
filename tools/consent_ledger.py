@@ -150,11 +150,23 @@ class ConsentLedger:
         now = datetime.now(timezone.utc).isoformat()
         with closing(self._connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            rows = db.execute("SELECT * FROM events").fetchall()
-            ids = [(r["event_id"],) for r in map(self._verified, rows)
-                   if r["expires_at"] <= now]
-            db.executemany("DELETE FROM events WHERE event_id=?", ids)
-            return len(ids)
+            # Keyset batches bound Python memory. A single write transaction
+            # ensures that a later integrity failure rolls back earlier deletes.
+            last_rowid = None
+            deleted = 0
+            while True:
+                if last_rowid is None:
+                    rows = db.execute("SELECT rowid, * FROM events ORDER BY rowid LIMIT 256").fetchall()
+                else:
+                    rows = db.execute("SELECT rowid, * FROM events WHERE rowid > ? ORDER BY rowid LIMIT 256",
+                                      (last_rowid,)).fetchall()
+                if not rows:
+                    return deleted
+                last_rowid = rows[-1][0]
+                ids = [(r["event_id"],) for r in (self._verified(row[1:]) for row in rows)
+                       if r["expires_at"] <= now]
+                db.executemany("DELETE FROM events WHERE event_id=?", ids)
+                deleted += len(ids)
 
     def erase_subject(self, token):
         """Authorized rights workflow only; operator determines legal retention."""

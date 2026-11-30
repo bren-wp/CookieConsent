@@ -22,6 +22,10 @@ def unique_object(pairs):
     return result
 
 
+def reject_nonfinite(value):
+    raise ValueError("Non-standard JSON number")
+
+
 def make_app(ledger, *, api_key, previous_api_key=None):
     # Explicit two-key overlap permits a bounded deployment rotation. The
     # operator must remove the previous credential after callers migrate.
@@ -73,7 +77,8 @@ def make_app(ledger, *, api_key, previous_api_key=None):
             raw = environ["wsgi.input"].read(length)
             if len(raw) != length:
                 raise ValueError("Incomplete body")
-            payload = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
+            payload = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object,
+                                 parse_constant=reject_nonfinite)
             if not isinstance(payload, dict) or set(payload) != FIELDS:
                 raise ValueError("Invalid fields")
             subject = payload.pop("subject_token")
@@ -82,6 +87,8 @@ def make_app(ledger, *, api_key, previous_api_key=None):
                 raise ValueError("Invalid revision or token")
             # The trusted caller must forward the visitor's GPC decision;
             # this internal endpoint is not itself the visitor-facing origin.
+            if type(payload["gpc"]) is not bool:
+                raise ValueError("Invalid GPC signal")
             if environ.get("HTTP_SEC_GPC") == "1":
                 payload["gpc"] = True
             event = ledger.record(bytes.fromhex(subject), **payload)

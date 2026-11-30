@@ -80,6 +80,30 @@ class LedgerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.ledger.checkpoint(anchor_key=self.options["key"])
 
+    def test_batched_retention_rolls_back_on_late_integrity_failure(self):
+        # Build valid, expired records without waiting for the real clock.
+        for _ in range(260):
+            self.record()
+        with sqlite3.connect(self.path) as db:
+            for event_id, payload in db.execute("SELECT event_id, payload FROM events").fetchall():
+                record = module.json.loads(payload)
+                record["expires_at"] = "2000-01-01T00:00:00+00:00"
+                encoded = module.canonical(record)
+                db.execute("UPDATE events SET expires_at=?, payload=?, tag=? WHERE event_id=?",
+                           (record["expires_at"], encoded.decode("ascii"),
+                            self.ledger._mac(b"event", encoded), event_id))
+            last = db.execute("SELECT event_id, tag FROM events ORDER BY rowid DESC LIMIT 1").fetchone()
+            db.execute("UPDATE events SET tag='invalid' WHERE event_id=?", (last[0],))
+        with self.assertRaises(ValueError):
+            self.ledger.purge_expired()
+        with sqlite3.connect(self.path) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM events").fetchone()[0], 260)
+            db.execute("UPDATE events SET tag=? WHERE event_id=?", (last[1], last[0]))
+        self.record()
+        self.assertEqual(self.ledger.purge_expired(), 260)
+        self.assertEqual(len(self.ledger.history(self.token)), 1)
+        self.assertEqual(self.ledger.purge_expired(), 0)
+
     def test_erasure_rejects_tampered_subject_row(self):
         self.record()
         with sqlite3.connect(self.path) as db:

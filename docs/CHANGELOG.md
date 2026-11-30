@@ -1,6 +1,11 @@
 # Povijest promjena — CookieConsent by Brendigo
 
-## 0.11.8 — Unreleased
+## 0.11.9 — Unreleased
+
+- Strict JSON ingestion and GPC type validation, including non-finite numbers.
+- Transactional bounded-batch ledger retention with regression tests.
+
+## 0.11.8
 
 - Deliver WordPress CDN core via first-party pinned bootstrap and local fallback; keep adapters local.
 - Correct optional credit configuration in the local-only WordPress.org candidate.
